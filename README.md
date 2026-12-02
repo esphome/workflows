@@ -34,6 +34,17 @@ firmware to https://firmware.esphome.io/):
   an hourly schedule and `workflow_dispatch`). Inputs: `pr-number` (for
   dispatch), `base-branch` (default any), `every-push` (default false, review
   once per pull request). Needs the `COPILOT_REVIEW_TOKEN` secret
+- `close-pr-from-fork-default-branch.yml` - Comment on and close an open pull
+  request whose head is a fork branch named like a protected upstream branch
+  (default: the repository's default branch), asking the contributor to use a
+  feature branch. Runs from the `PR event` doorbell via `workflow_run` (plus an
+  hourly schedule and `workflow_dispatch`); the doorbell must exist on every
+  base branch pull requests target. Inputs: `pr-number` (for dispatch),
+  `branches` (one per line or comma separated, default the repository's
+  default branch), `exempt-label` (pull requests with it stay open),
+  `example-branch` (default `my-feature-branch`), `branch-note` (extra
+  sentence in the comment). Uses `GITHUB_TOKEN`; the caller grants
+  `issues: write` and `pull-requests: write`
 
 ## Usage
 
