@@ -54,13 +54,13 @@ jobs:
     outputs:
       numbers: ${{ steps.find.outputs.numbers }}
     steps:
-      - name: Check out the Copilot review script
+      - name: Check out the pull request finder
         uses: actions/checkout@v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .esphome-workflows
-          sparse-checkout: scripts/request-copilot-review
+          sparse-checkout: scripts/find-pull-requests
           persist-credentials: false
 
       - name: Find pull requests
@@ -70,8 +70,8 @@ jobs:
           PR_NUMBER: ${{ inputs.pr-number }}
         with:
           script: |
-            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/request-copilot-review`;
-            const { findPullRequests } = require(`${dir}/request-copilot-review.cjs`);
+            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/find-pull-requests`;
+            const { findPullRequests } = require(`${dir}/find-pull-requests.cjs`);
             const numbers = await findPullRequests({
               github,
               context,

@@ -1,0 +1,150 @@
+name: Close PR from fork default branch
+
+# Replaces the per-repo pull_request_target workflow that closed these pull
+# requests. Comments on and closes an open pull request whose head is a branch
+# of a fork named like a protected upstream branch (by default the repository's
+# default branch), and asks the contributor to use a feature branch instead.
+# The caller runs this from the "PR event" doorbell workflow (workflow_run), an
+# hourly schedule that catches doorbell runs held for approval, and
+# workflow_dispatch with a pr-number.
+# The caller needs the "PR event" doorbell workflow on every base branch that
+# pull requests target (for esphome.io both current and next), since
+# workflow_run only fires for doorbell runs that exist.
+# The old workflow ran only when a pull request was opened or reopened, but the
+# sweep also looks at every recently updated open pull request. A maintainer
+# who reopens such a pull request sees it closed again (without a second
+# comment, thanks to a hidden marker in the first) unless it carries the
+# exempt label - the old workflow did the same on reopen.
+# Every rule that skips a pull request is decided from reads only, because a
+# write bumps updated_at and would keep it in the hourly sweep.
+# Uses GITHUB_TOKEN, no secret.
+# Logic lives in scripts/close-pr-from-fork-default-branch/.
+
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: Pull request number, for workflow_dispatch runs
+        type: string
+        required: false
+        default: ""
+      branches:
+        description: >-
+          Head branch names to reject, one per line or comma separated (the
+          repository's default branch when empty)
+        type: string
+        required: false
+        default: ""
+      exempt-label:
+        description: Pull requests with this label are left open (none when empty)
+        type: string
+        required: false
+        default: ""
+      example-branch:
+        description: Feature branch name used in the comment's example (my-feature-branch when empty)
+        type: string
+        required: false
+        default: ""
+      branch-note:
+        description: >-
+          Optional sentence added after the comment's explanation of the
+          branch, e.g. what the protected branches hold
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+jobs:
+  find-prs:
+    name: Find pull requests
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read  # to check out the script below
+      pull-requests: read  # list open pull requests
+    outputs:
+      numbers: ${{ steps.find.outputs.numbers }}
+    steps:
+      - name: Check out the pull request finder
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .esphome-workflows
+          sparse-checkout: scripts/find-pull-requests
+          persist-credentials: false
+
+      - name: Find pull requests
+        id: find
+        uses: actions/github-script@v9.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
+        with:
+          script: |
+            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/find-pull-requests`;
+            const { findPullRequests } = require(`${dir}/find-pull-requests.cjs`);
+            const numbers = await findPullRequests({
+              github,
+              context,
+              prNumber: process.env.PR_NUMBER,
+            });
+            core.setOutput('numbers', JSON.stringify(numbers));
+
+  close:
+    name: Close pull request
+    needs: find-prs
+    if: needs.find-prs.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.find-prs.outputs.numbers) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Never cancel between the comment and the close: a half-done run would be
+    # redone by the next one, but only after another sweep. github.workflow is
+    # the caller's name, so the prefix keeps this group apart from other shared
+    # workflows (request-copilot-review cancels in progress) in the same caller.
+    concurrency:
+      group: close-pr-from-fork-default-branch-${{ github.workflow }}-${{ matrix.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: read  # to check out the script below
+      issues: write  # issues.createComment to explain to the contributor why the PR was closed
+      pull-requests: write  # pulls.update to close the pull request
+    steps:
+      # The script lives in this repository, not the caller's, so check it
+      # out at the exact commit the caller pinned this workflow to. Never the
+      # PR's code.
+      - name: Check out the close script
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .esphome-workflows
+          sparse-checkout: scripts/close-pr-from-fork-default-branch
+          persist-credentials: false
+
+      - name: Close pull request from a fork's default branch
+        uses: actions/github-script@v9.0.0
+        env:
+          PR_NUMBER: ${{ matrix.pr }}
+          BRANCHES: ${{ inputs.branches }}
+          EXEMPT_LABEL: ${{ inputs.exempt-label }}
+          EXAMPLE_BRANCH: ${{ inputs.example-branch }}
+          BRANCH_NOTE: ${{ inputs.branch-note }}
+        with:
+          script: |
+            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/close-pr-from-fork-default-branch`;
+            const { closePrFromForkDefaultBranch } = require(`${dir}/close-pr-from-fork-default-branch.cjs`);
+            await closePrFromForkDefaultBranch({
+              github,
+              core,
+              context,
+              prNumber: Number(process.env.PR_NUMBER),
+              branches: process.env.BRANCHES,
+              exemptLabel: process.env.EXEMPT_LABEL,
+              exampleBranch: process.env.EXAMPLE_BRANCH,
+              branchNote: process.env.BRANCH_NOTE,
+            });
