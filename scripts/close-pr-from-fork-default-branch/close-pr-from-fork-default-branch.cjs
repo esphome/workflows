@@ -27,6 +27,7 @@ function buildComment({
   branchNote = "",
 }) {
   const example = exampleBranch || "my-feature-branch";
+  const backup = `${headRef}-backup`;
   const intro =
     headRef === defaultBranch
       ? "is the same name as this repository's default branch"
@@ -46,16 +47,19 @@ function buildComment({
     "Please re-open this as a new PR from a dedicated feature branch. The usual flow looks like:",
     "",
     "```bash",
+    "# Keep a copy of your work (commit or stash any uncommitted changes first)",
+    `git checkout ${headRef}`,
+    `git branch ${backup}`,
+    "",
     `# Make sure your fork's ${headRef} is up to date with upstream`,
     `git remote add upstream https://github.com/${owner}/${repo}.git  # if you haven't already`,
     "git fetch upstream",
-    `git checkout ${headRef}`,
     `git reset --hard upstream/${headRef}`,
     `git push --force-with-lease origin ${headRef}`,
     "",
-    "# Create a new branch for your change and cherry-pick / re-apply your commits there",
+    "# Create a new branch for your change and cherry-pick your commits from the copy",
     `git checkout -b ${example} upstream/${baseRef}`,
-    "# ...re-apply your changes, then:",
+    `git cherry-pick upstream/${headRef}..${backup}`,
     `git push origin ${example}`,
     "```",
     "",

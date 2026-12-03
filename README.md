@@ -44,7 +44,7 @@ firmware to https://firmware.esphome.io/):
   default branch), `exempt-label` (pull requests with it stay open),
   `example-branch` (default `my-feature-branch`), `branch-note` (extra
   sentence in the comment). Uses `GITHUB_TOKEN`; the caller grants
-  `issues: write` and `pull-requests: write`
+  `contents: read`, `issues: write` and `pull-requests: write`
 
 ## Usage
 

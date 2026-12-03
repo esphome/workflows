@@ -7,6 +7,7 @@ const expect = (actual: any) => ({
   toEqual: (expected: unknown) => assert.deepEqual(actual, expected),
   toMatch: (re: RegExp) => assert.match(actual, re),
   toHaveLength: (n: number) => assert.equal(actual.length, n),
+  toBeLessThan: (n: number) => assert.ok(actual < n, `${actual} is not less than ${n}`),
 });
 
 type Module = {
@@ -285,7 +286,13 @@ describe("buildComment", () => {
     expect(body).toMatch(/git checkout -b my-feature-branch upstream\/next/);
     expect(body).toMatch(/from `my-feature-branch` into `esphome\/esphome-docs:next`/);
     expect(body).toMatch(/git remote add upstream https:\/\/github.com\/esphome\/esphome-docs.git/);
+    expect(body).toMatch(/git branch current-backup\n/);
     expect(body).toMatch(/git reset --hard upstream\/current/);
+    expect(body).toMatch(/git cherry-pick upstream\/current\.\.current-backup\n/);
+    // The copy is made before the reset that discards the PR's commits.
+    expect(body.indexOf("git branch current-backup")).toBeLessThan(
+      body.indexOf("git reset --hard")
+    );
   });
 
   it("describes a protected branch, with the note and a custom example", () => {

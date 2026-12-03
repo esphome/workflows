@@ -103,9 +103,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Never cancel between the comment and the close: a half-done run would be
-    # redone by the next one, but only after another sweep.
+    # redone by the next one, but only after another sweep. github.workflow is
+    # the caller's name, so the prefix keeps this group apart from other shared
+    # workflows (request-copilot-review cancels in progress) in the same caller.
     concurrency:
-      group: ${{ github.workflow }}-${{ matrix.pr }}
+      group: close-pr-from-fork-default-branch-${{ github.workflow }}-${{ matrix.pr }}
       cancel-in-progress: false
     permissions:
       contents: read  # to check out the script below
