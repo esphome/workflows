@@ -17,7 +17,20 @@ name: Close PR from fork default branch
 # exempt label - the old workflow did the same on reopen.
 # Every rule that skips a pull request is decided from reads only, because a
 # write bumps updated_at and would keep it in the hourly sweep.
-# Uses GITHUB_TOKEN, no secret.
+# Comments and closes as the esphomebot GitHub App when the caller passes the
+# app's client id as app-client-id (from its vars.ESPHOME_GITHUB_APP_CLIENT_ID)
+# and its private key as the ESPHOME_GITHUB_APP_PRIVATE_KEY secret; without
+# them it uses GITHUB_TOKEN (github-actions[bot]), and with only one of them it
+# warns and uses GITHUB_TOKEN. The close job declares GITHUB_TOKEN write
+# permissions for that fallback, and a reusable workflow's permissions are
+# checked against the caller's grant before any job runs, so every caller
+# grants them, app or not. The app token is minted only once a read-only check
+# with GITHUB_TOKEN has found the pull request should be closed, so sweeps and
+# pull requests left open (Dependabot's among them, whose runs may lack the
+# secret) never touch the key. It is scoped to the calling repository with
+# pull-requests write: for a pull request, the issue comment APIs need the
+# pull-requests permission, not issues. Marker comments from either account
+# count, so no pull request is commented on twice when a caller switches.
 # Logic lives in scripts/close-pr-from-fork-default-branch/.
 
 on:
@@ -52,6 +65,17 @@ on:
         type: string
         required: false
         default: ""
+      app-client-id:
+        description: >-
+          Client id of the esphomebot GitHub App (the caller's
+          vars.ESPHOME_GITHUB_APP_CLIENT_ID); GITHUB_TOKEN is used when empty
+        type: string
+        required: false
+        default: ""
+    secrets:
+      ESPHOME_GITHUB_APP_PRIVATE_KEY:
+        description: Private key of the esphomebot GitHub App; GITHUB_TOKEN is used when absent
+        required: false
 
 permissions: {}
 
@@ -111,8 +135,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read  # to check out the script below
-      issues: write  # issues.createComment to explain to the contributor why the PR was closed
-      pull-requests: write  # pulls.update to close the pull request
+      issues: write  # issues.createComment when no app is configured
+      pull-requests: write  # pulls.get to check the pull request; pulls.update to close it when no app is configured
     steps:
       # The script lives in this repository, not the caller's, so check it
       # out at the exact commit the caller pinned this workflow to. Never the
@@ -126,7 +150,53 @@ jobs:
           sparse-checkout: scripts/close-pr-from-fork-default-branch
           persist-credentials: false
 
+      - name: Check the pull request
+        id: check
+        uses: actions/github-script@v9.0.0
+        env:
+          PR_NUMBER: ${{ matrix.pr }}
+          BRANCHES: ${{ inputs.branches }}
+          EXEMPT_LABEL: ${{ inputs.exempt-label }}
+          APP_CLIENT_ID: ${{ inputs.app-client-id }}
+          HAS_APP_KEY: ${{ secrets.ESPHOME_GITHUB_APP_PRIVATE_KEY != '' }}
+        with:
+          script: |
+            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/close-pr-from-fork-default-branch`;
+            const { checkPullRequest, useApp } = require(`${dir}/close-pr-from-fork-default-branch.cjs`);
+            const pull = await checkPullRequest({
+              github,
+              core,
+              context,
+              prNumber: Number(process.env.PR_NUMBER),
+              branches: process.env.BRANCHES,
+              exemptLabel: process.env.EXEMPT_LABEL,
+            });
+            core.setOutput('close', pull ? 'true' : 'false');
+            if (pull) {
+              const app = useApp({
+                core,
+                clientId: process.env.APP_CLIENT_ID,
+                hasKey: process.env.HAS_APP_KEY === 'true',
+              });
+              core.setOutput('use-app', app ? 'true' : 'false');
+            }
+
+      # Minted after the checkout and revoked when the job ends.
+      - name: Generate an esphomebot token
+        if: steps.check.outputs.use-app == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.ESPHOME_GITHUB_APP_PRIVATE_KEY }}
+          # pulls.get, issues.listComments/createComment and pulls.update on
+          # the pull request. For a pull request the issue comment APIs need
+          # the pull-requests permission, not issues.
+          permission-pull-requests: write
+
+      # Checks the pull request again with the writing token before writing.
       - name: Close pull request from a fork's default branch
+        if: steps.check.outputs.close == 'true'
         uses: actions/github-script@v9.0.0
         env:
           PR_NUMBER: ${{ matrix.pr }}
@@ -134,7 +204,10 @@ jobs:
           EXEMPT_LABEL: ${{ inputs.exempt-label }}
           EXAMPLE_BRANCH: ${{ inputs.example-branch }}
           BRANCH_NOTE: ${{ inputs.branch-note }}
+          # yamllint disable-line rule:line-length
+          BOT_LOGIN: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || 'github-actions[bot]' }}
         with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
           script: |
             const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/close-pr-from-fork-default-branch`;
             const { closePrFromForkDefaultBranch } = require(`${dir}/close-pr-from-fork-default-branch.cjs`);
@@ -143,6 +216,7 @@ jobs:
               core,
               context,
               prNumber: Number(process.env.PR_NUMBER),
+              botLogin: process.env.BOT_LOGIN,
               branches: process.env.BRANCHES,
               exemptLabel: process.env.EXEMPT_LABEL,
               exampleBranch: process.env.EXAMPLE_BRANCH,

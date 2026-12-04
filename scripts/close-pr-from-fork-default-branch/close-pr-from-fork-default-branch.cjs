@@ -5,7 +5,9 @@
 // to use a feature branch instead.
 
 const MARKER = "<!-- esphome/workflows:close-pr-from-fork-default-branch -->";
-const COMMENT_AUTHOR = "github-actions[bot]";
+// Releases up to 2026.12.0 commented with GITHUB_TOKEN. Their marker comments
+// still count, so a pull request reopened after one is not commented on twice.
+const LEGACY_AUTHOR = "github-actions[bot]";
 
 // Branch names separated by newlines and/or commas.
 function parseBranches(text) {
@@ -69,17 +71,16 @@ function buildComment({
   ].join("\n");
 }
 
+// The pull request, freshly read, when it should be closed; null otherwise.
 // Every rule that skips a pull request must be settled from reads alone: a
 // write bumps updated_at and would keep the pull request in the hourly sweep.
-async function closePrFromForkDefaultBranch({
+async function checkPullRequest({
   github,
   core,
   context,
   prNumber,
   branches = "",
   exemptLabel = "",
-  exampleBranch = "",
-  branchNote = "",
 }) {
   const { owner, repo } = context.repo;
   const { data: pull } = await github.rest.pulls.get({
@@ -89,15 +90,15 @@ async function closePrFromForkDefaultBranch({
   });
   if (pull.state !== "open") {
     core.info(`#${prNumber} is not open; skipping.`);
-    return;
+    return null;
   }
   if (!pull.head.repo) {
     core.info(`#${prNumber} comes from a deleted fork; skipping.`);
-    return;
+    return null;
   }
   if (pull.head.repo.id === pull.base.repo.id) {
     core.info(`#${prNumber} is not from a fork; skipping.`);
-    return;
+    return null;
   }
   const defaultBranch = pull.base.repo.default_branch;
   const rejected = parseBranches(branches);
@@ -106,15 +107,59 @@ async function closePrFromForkDefaultBranch({
     core.info(
       `#${prNumber} is from the fork branch ${pull.head.ref}, which is not one of ${rejected.join(", ")}; skipping.`
     );
-    return;
+    return null;
   }
   if (exemptLabel && pull.labels.some((label) => label.name === exemptLabel)) {
     core.info(`#${prNumber} has the ${exemptLabel} label; skipping.`);
-    return;
+    return null;
   }
+  return pull;
+}
 
-  // Only a comment by this workflow counts, so a contributor cannot plant the
-  // marker to suppress it.
+// Whether to comment and close as the GitHub App. Both its client id and its
+// private key are needed; without them the run uses GITHUB_TOKEN, and with only
+// one of them it warns, since that is a caller misconfiguration.
+function useApp({ core, clientId = "", hasKey = false }) {
+  if (clientId && hasKey) return true;
+  if (clientId || hasKey) {
+    core.warning(
+      "Only one of app-client-id and ESPHOME_GITHUB_APP_PRIVATE_KEY is set; " +
+        "commenting and closing with GITHUB_TOKEN instead of the app."
+    );
+  }
+  return false;
+}
+
+async function closePrFromForkDefaultBranch({
+  github,
+  core,
+  context,
+  prNumber,
+  botLogin,
+  branches = "",
+  exemptLabel = "",
+  exampleBranch = "",
+  branchNote = "",
+}) {
+  // The login of the account the token comments as, e.g. esphomebot[bot].
+  if (!botLogin) throw new Error("botLogin is required.");
+  const { owner, repo } = context.repo;
+  // Read again with this token: the pull request may have changed since a
+  // check made with another.
+  const pull = await checkPullRequest({
+    github,
+    core,
+    context,
+    prNumber,
+    branches,
+    exemptLabel,
+  });
+  if (!pull) return;
+  const defaultBranch = pull.base.repo.default_branch;
+
+  // Only a comment by this workflow's account counts, so a contributor cannot
+  // plant the marker to suppress it.
+  const authors = new Set([botLogin, LEGACY_AUTHOR]);
   let commented = false;
   await github.paginate(
     github.rest.issues.listComments,
@@ -123,7 +168,7 @@ async function closePrFromForkDefaultBranch({
       if (
         response.data.some(
           (comment) =>
-            comment.user?.login === COMMENT_AUTHOR && comment.body?.includes(MARKER)
+            authors.has(comment.user?.login) && comment.body?.includes(MARKER)
         )
       ) {
         commented = true;
@@ -162,7 +207,9 @@ async function closePrFromForkDefaultBranch({
 }
 
 module.exports = {
+  checkPullRequest,
   closePrFromForkDefaultBranch,
+  useApp,
   buildComment,
   parseBranches,
   MARKER,

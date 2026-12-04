@@ -11,18 +11,21 @@ const expect = (actual: any) => ({
 });
 
 type Module = {
+  checkPullRequest: (args: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
   closePrFromForkDefaultBranch: (args: Record<string, unknown>) => Promise<void>;
+  useApp: (args: Record<string, unknown>) => boolean;
   buildComment: (args: Record<string, unknown>) => string;
   parseBranches: (text: string) => string[];
   MARKER: string;
 };
 
-const { closePrFromForkDefaultBranch, buildComment, parseBranches, MARKER } = (
+const { checkPullRequest, closePrFromForkDefaultBranch, useApp, buildComment, parseBranches, MARKER } = (
   (await import("../close-pr-from-fork-default-branch.cjs")) as { default: Module }
 ).default;
 
 const REPO = { owner: "esphome", repo: "esphome-docs" };
-const BOT = "github-actions[bot]";
+const BOT = "esphomebot[bot]";
+const LEGACY_BOT = "github-actions[bot]";
 
 type Comment = { user?: { login: string }; body?: string };
 
@@ -104,7 +107,7 @@ function makeCore() {
 
 const context = { repo: REPO };
 const run = (github: unknown, core: unknown, extra: Record<string, unknown> = {}) =>
-  closePrFromForkDefaultBranch({ github, core, context, prNumber: 9, ...extra });
+  closePrFromForkDefaultBranch({ github, core, context, prNumber: 9, botLogin: BOT, ...extra });
 const names = (calls: { name: string }[]) => calls.map((c) => c.name);
 
 describe("closePrFromForkDefaultBranch", () => {
@@ -208,6 +211,21 @@ describe("closePrFromForkDefaultBranch", () => {
     expect(names(calls)).toEqual(["listComments", "createComment", "update"]);
   });
 
+  it("counts a marker comment from GITHUB_TOKEN, as earlier releases posted", async () => {
+    const pages = [[{ user: { login: LEGACY_BOT }, body: `${MARKER}\nHi` }]];
+    const { github, calls } = makeGithub({ pages });
+    const { core } = makeCore();
+    await run(github, core);
+    expect(names(calls)).toEqual(["listComments", "update"]);
+  });
+
+  it("fails without a bot login, before any API call", async () => {
+    const { github, calls } = makeGithub();
+    const { core } = makeCore();
+    await assert.rejects(run(github, core, { botLogin: "" }), /botLogin is required/);
+    expect(calls).toEqual([]);
+  });
+
   it("does not count a marker comment from another user", async () => {
     const pages = [[{ user: { login: "contributor" }, body: MARKER }]];
     const { github, calls } = makeGithub({ pages });
@@ -251,6 +269,54 @@ describe("closePrFromForkDefaultBranch", () => {
     const { core } = makeCore();
     await assert.rejects(run(github, core), /not found/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("checkPullRequest", () => {
+  const check = (github: unknown, extra: Record<string, unknown> = {}) =>
+    checkPullRequest({ github, core: makeCore().core, context, prNumber: 9, ...extra });
+
+  it("returns the pull request when it should be closed, without writing", async () => {
+    const { github, calls } = makeGithub();
+    const pull = await check(github);
+    expect(pull?.number).toBe(9);
+    expect(calls).toEqual([]);
+  });
+
+  it("returns null for a pull request to leave open", async () => {
+    const { github } = makeGithub({ pull: { labels: [{ name: "keep" }] } });
+    expect(await check(github, { exemptLabel: "keep" })).toBe(null);
+  });
+});
+
+describe("useApp", () => {
+  const decide = (clientId: string, hasKey: boolean) => {
+    const warnings: string[] = [];
+    const core = { warning: (m: string) => void warnings.push(m) };
+    return { result: useApp({ core, clientId, hasKey }), warnings };
+  };
+
+  it("uses the app when both its client id and key are set", () => {
+    expect(decide("Iv1.abc", true)).toEqual({ result: true, warnings: [] });
+  });
+
+  it("uses GITHUB_TOKEN quietly when neither is set", () => {
+    expect(decide("", false)).toEqual({ result: false, warnings: [] });
+  });
+
+  for (const [name, clientId, hasKey] of [
+    ["only the client id", "Iv1.abc", false],
+    ["only the key", "", true],
+  ] as const) {
+    it(`warns and uses GITHUB_TOKEN with ${name}`, () => {
+      const { result, warnings } = decide(clientId, hasKey);
+      expect(result).toBe(false);
+      expect(warnings[0]).toMatch(/Only one of app-client-id and ESPHOME_GITHUB_APP_PRIVATE_KEY/);
+    });
+  }
+
+  it("defaults to GITHUB_TOKEN", () => {
+    expect(useApp({ core: {} })).toBe(false);
   });
 });
 

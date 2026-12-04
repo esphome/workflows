@@ -43,8 +43,11 @@ firmware to https://firmware.esphome.io/):
   `branches` (one per line or comma separated, default the repository's
   default branch), `exempt-label` (pull requests with it stay open),
   `example-branch` (default `my-feature-branch`), `branch-note` (extra
-  sentence in the comment). Uses `GITHUB_TOKEN`; the caller grants
-  `contents: read`, `issues: write` and `pull-requests: write`
+  sentence in the comment), `app-client-id` (the caller's
+  `vars.ESPHOME_GITHUB_APP_CLIENT_ID`). With `app-client-id` and the
+  `ESPHOME_GITHUB_APP_PRIVATE_KEY` secret it comments and closes as the
+  esphomebot GitHub App, otherwise as `GITHUB_TOKEN`. Either way the caller
+  grants `contents: read`, `issues: write` and `pull-requests: write`
 
 ## Usage
 
