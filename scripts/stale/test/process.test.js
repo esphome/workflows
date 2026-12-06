@@ -4,9 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createFake, ago, issue, node, comment, labeled, review} = require('./fake-github');
 const {runStale} = require('./harness');
+const {CONFLICT_MARKER} = require('../actions');
 
 const CONFLICTS = {STALE_DAYS_BEFORE_STALE_CONFLICTING: '30'};
 const names = fake => fake.writes().map(c => c.name);
+const CONFLICT_BODY = `pr conflict\n\n${CONFLICT_MARKER}`;
 
 // ---- skipped items ------------------------------------------------------
 
@@ -252,7 +254,7 @@ test('the bot\'s own conflicting PR gets a comment instead of a review', async (
   const fake = conflictFake([conflictPr(1, {mergeable: 'CONFLICTING', user: 'esphome[bot]'})]);
   await runStale(fake, CONFLICTS);
   assert.deepEqual(names(fake), ['rest.issues.createComment', 'rest.issues.addLabels']);
-  assert.equal(fake.writes()[0].params.body, 'pr conflict');
+  assert.equal(fake.writes()[0].params.body, `pr conflict\n\n${CONFLICT_MARKER}`);
 });
 
 test('dry run does not label new conflicts', async () => {
@@ -268,11 +270,12 @@ test('issues are not checked for conflicts', async () => {
   assert.equal(fake.count('rest.pulls.get'), 0);
 });
 
-test('a mergeable PR with the conflict label has it removed with the bot reviews dismissed', async () => {
+test('a mergeable PR with the conflict label has it removed with only the conflict reviews dismissed', async () => {
   const fake = conflictFake([conflictPr(1, {mergeable: 'MERGEABLE', labels: ['needs-rebase'], updated: 5, created: 10})], {
     reviews: {1: [
-      {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 10},
-      {...review('alice', 'CHANGES_REQUESTED'), id: 11},
+      {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 10, body: CONFLICT_BODY},
+      {...review('alice', 'CHANGES_REQUESTED'), id: 11, body: CONFLICT_BODY},
+      {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 12, body: 'device config validation failed'},
     ]},
   });
   const {counters, log} = await runStale(fake, CONFLICTS);
@@ -363,7 +366,7 @@ const stalePr = (number, mergeable, extra = {}) =>
 test('a stale PR whose conflicts are resolved loses both labels', async () => {
   const fake = conflictFake([stalePr(1, 'MERGEABLE')], {
     events: {1: [labeled('stale', 20)]},
-    reviews: {1: [{...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 7}]},
+    reviews: {1: [{...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 7, body: CONFLICT_BODY}]},
   });
   const {counters, log} = await runStale(fake, CONFLICTS);
   assert.equal(counters.resolved, 1);
@@ -496,7 +499,7 @@ test('a failed prefetch in a full run falls back to REST lookups', async () => {
   const fake = createFake({
     issues: [issue(1, {pr: true, labels: ['needs-rebase'], updated: 5, created: 10})],
     pulls: {1: {mergeable: true, mergeable_state: 'clean', head: {sha: 'x'}}},
-    reviews: {1: [{...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 3}]},
+    reviews: {1: [{...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 3, body: CONFLICT_BODY}]},
   });
   fake.fail('graphql:prefetch', new Error('down'));
   const {counters, log} = await runStale(fake, CONFLICTS);
