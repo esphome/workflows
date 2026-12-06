@@ -1,5 +1,10 @@
 'use strict';
 
+// Hidden marker appended to the conflict review (and comment), so
+// dismissConflictReviews only touches its own reviews and not the
+// other request-changes reviews the same App submits
+const CONFLICT_MARKER = '<!-- esphome-stale:merge-conflicts -->';
+
 async function removeLabel(ctx, item, name) {
   await ctx.github.rest.issues.removeLabel({
     owner: ctx.owner,
@@ -35,12 +40,13 @@ async function markStale(ctx, item, body) {
 // in the PR list. GitHub refuses one on the App's own PRs, so
 // those get a plain comment instead.
 async function requestConflictChanges(ctx, item) {
+  const body = `${ctx.config.conflictPrMessage}\n\n${CONFLICT_MARKER}`;
   if (item.user?.login === ctx.config.botLogin) {
     await ctx.github.rest.issues.createComment({
       owner: ctx.owner,
       repo: ctx.repo,
       issue_number: item.number,
-      body: ctx.config.conflictPrMessage,
+      body,
     });
     return;
   }
@@ -49,8 +55,25 @@ async function requestConflictChanges(ctx, item) {
     repo: ctx.repo,
     pull_number: item.number,
     event: 'REQUEST_CHANGES',
-    body: ctx.config.conflictPrMessage,
+    body,
   });
+}
+
+function normalise(text) {
+  return (text ?? '').replace(/\r\n/g, '\n').trim();
+}
+
+// A conflict review this script submitted: the bot's, still
+// requesting changes, and carrying the marker. Reviews from releases
+// before the marker existed are matched by a body equal to the
+// configured message, so PRs labelled then are not left blocked. An
+// empty message never matches, or it would match every empty review.
+function isConflictReview(ctx, review) {
+  if (review.user?.login !== ctx.config.botLogin || review.state !== 'CHANGES_REQUESTED') return false;
+  const body = normalise(review.body);
+  if (body.includes(CONFLICT_MARKER)) return true;
+  const legacy = normalise(ctx.config.conflictPrMessage);
+  return legacy !== '' && body === legacy;
 }
 
 // Dismiss the reviews requestConflictChanges submitted, so a PR
@@ -66,7 +89,7 @@ async function dismissConflictReviews(ctx, item) {
     per_page: 100,
   });
   for (const review of reviews) {
-    if (review.user?.login !== ctx.config.botLogin || review.state !== 'CHANGES_REQUESTED') continue;
+    if (!isConflictReview(ctx, review)) continue;
     await ctx.github.rest.pulls.dismissReview({
       owner: ctx.owner,
       repo: ctx.repo,
@@ -92,6 +115,7 @@ async function closeItem(ctx, item, isPr) {
 }
 
 module.exports = {
+  CONFLICT_MARKER,
   removeLabel,
   addLabel,
   markStale,

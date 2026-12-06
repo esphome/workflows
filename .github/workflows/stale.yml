@@ -64,8 +64,9 @@ on:
       conflict-pr-message:
         description: >
           Body of the request-changes review submitted when a PR is labelled
-          for merge conflicts. The review is dismissed once the PR is
-          mergeable again
+          for merge conflicts. A hidden marker is appended, and the review
+          carrying it is dismissed once the PR is mergeable again, leaving
+          the App's other request-changes reviews in place
         required: false
         type: string
         default: >

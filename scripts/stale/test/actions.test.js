@@ -6,6 +6,8 @@ const actions = require('../actions');
 const {createFake, review} = require('./fake-github');
 const {makeCtx} = require('./harness');
 
+const MARKED = `pr conflict\n\n${actions.CONFLICT_MARKER}`;
+
 test('removeLabel and addLabel call the label endpoints', async () => {
   const fake = createFake();
   const ctx = makeCtx(fake);
@@ -37,7 +39,7 @@ test('requestConflictChanges submits a review for other authors', async () => {
   await actions.requestConflictChanges(makeCtx(fake), {number: 6, user: {login: 'alice'}});
   assert.deepEqual(fake.writes(), [{
     name: 'rest.pulls.createReview',
-    params: {owner: 'o', repo: 'r', pull_number: 6, event: 'REQUEST_CHANGES', body: 'pr conflict'},
+    params: {owner: 'o', repo: 'r', pull_number: 6, event: 'REQUEST_CHANGES', body: MARKED},
   }]);
 });
 
@@ -52,25 +54,58 @@ test('requestConflictChanges comments on the bot\'s own PRs', async () => {
   await actions.requestConflictChanges(makeCtx(fake), {number: 6, user: {login: 'esphome[bot]'}});
   assert.deepEqual(fake.writes(), [{
     name: 'rest.issues.createComment',
-    params: {owner: 'o', repo: 'r', issue_number: 6, body: 'pr conflict'},
+    params: {owner: 'o', repo: 'r', issue_number: 6, body: MARKED},
   }]);
 });
 
-test('dismissConflictReviews only dismisses the bot\'s CHANGES_REQUESTED reviews', async () => {
+test('dismissConflictReviews only dismisses the bot\'s own CHANGES_REQUESTED conflict reviews', async () => {
   const fake = createFake({
     reviews: {
       7: [
-        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 1},
-        {...review('esphome[bot]', 'DISMISSED'), id: 2},
-        {...review('alice', 'CHANGES_REQUESTED'), id: 3},
-        {id: 4, state: 'CHANGES_REQUESTED'},
-        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 5},
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 1, body: MARKED},
+        {...review('esphome[bot]', 'DISMISSED'), id: 2, body: MARKED},
+        {...review('alice', 'CHANGES_REQUESTED'), id: 3, body: MARKED},
+        {id: 4, state: 'CHANGES_REQUESTED', body: MARKED},
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 5, body: '<!-- device-config-validation -->\nfailed'},
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 6},
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 7, body: `other\r\n\r\n${actions.CONFLICT_MARKER}\r\n`},
       ],
     },
   });
   await actions.dismissConflictReviews(makeCtx(fake), {number: 7});
-  assert.deepEqual(fake.writes().map(c => c.params.review_id), [1, 5]);
+  assert.deepEqual(fake.writes().map(c => c.params.review_id), [1, 7]);
   assert.equal(fake.writes()[0].params.message, 'The merge conflicts have been resolved.');
+});
+
+test('dismissConflictReviews dismisses unmarked reviews equal to the configured message', async () => {
+  const fake = createFake({
+    reviews: {
+      7: [
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 1, body: 'pr conflict'},
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 2, body: ' pr conflict\r\n'},
+        {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 3, body: 'pr conflict, and more'},
+        {...review('alice', 'CHANGES_REQUESTED'), id: 4, body: 'pr conflict'},
+      ],
+    },
+  });
+  await actions.dismissConflictReviews(makeCtx(fake), {number: 7});
+  assert.deepEqual(fake.writes().map(c => c.params.review_id), [1, 2]);
+});
+
+test('dismissConflictReviews never matches an empty review to an empty message', async () => {
+  for (const message of ['', '  ', undefined]) {
+    const fake = createFake({
+      reviews: {
+        7: [
+          {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 1, body: ''},
+          {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 2},
+          {...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 3, body: MARKED},
+        ],
+      },
+    });
+    await actions.dismissConflictReviews(makeCtx(fake, {STALE_CONFLICT_PR_MESSAGE: message}), {number: 7});
+    assert.deepEqual(fake.writes().map(c => c.params.review_id), [3], `message ${JSON.stringify(message)}`);
+  }
 });
 
 test('closeItem gives issues a close reason and PRs none', async () => {
