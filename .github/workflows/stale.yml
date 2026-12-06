@@ -33,7 +33,10 @@ on:
         type: string
         default: stale
       exempt-label:
-        description: Items with this label are never marked or closed
+        description: >
+          Items with this label are never marked stale or closed. A PR with
+          it still gets, and loses, the conflict label and its review as its
+          merge conflicts appear and are resolved
         required: false
         type: string
         default: not-stale

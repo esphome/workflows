@@ -409,6 +409,86 @@ test('a stale PR with unresolved conflicts inside the close window is left', asy
   assert.equal(fake.writes().length, 0);
 });
 
+// ---- exempt and conflicting --------------------------------------------
+
+test('an exempt PR with a new conflict gets the review and label but is never marked stale', async () => {
+  const fake = conflictFake([conflictPr(1, {mergeable: 'CONFLICTING', labels: ['not-stale'], updated: 100})]);
+  const {counters, log} = await runStale(fake, CONFLICTS);
+  assert.deepEqual(counters, {marked: 0, unmarked: 0, closed: 0, conflicts: 1, resolved: 0, unknown: 0});
+  assert.deepEqual(names(fake), ['rest.pulls.createReview', 'rest.issues.addLabels']);
+  assert.equal(fake.writes()[0].params.body, CONFLICT_BODY);
+  assert.deepEqual(fake.writes()[1].params.labels, ['needs-rebase']);
+  assert.ok(log.text().includes('log: Labelling exempt PR #1 for merge conflicts'));
+});
+
+test('an exempt PR with a long-unresolved conflict is left labelled, not marked or closed', async () => {
+  const fake = conflictFake([
+    conflictPr(1, {mergeable: 'CONFLICTING', labels: ['not-stale', 'needs-rebase'], updated: 100}),
+    conflictPr(2, {mergeable: 'CONFLICTING', labels: ['not-stale', 'needs-rebase', 'stale'], updated: 100}),
+  ], {events: {1: [labeled('needs-rebase', 60)], 2: [labeled('needs-rebase', 60), labeled('stale', 30)]}});
+  const {counters} = await runStale(fake, CONFLICTS);
+  assert.deepEqual(counters, {marked: 0, unmarked: 0, closed: 0, conflicts: 0, resolved: 0, unknown: 0});
+  assert.equal(fake.writes().length, 0);
+  assert.equal(fake.count('paginate:rest.issues.listEvents'), 0);
+});
+
+test('an exempt PR whose conflicts are resolved has its review dismissed and conflict label removed', async () => {
+  const fake = conflictFake([conflictPr(1, {mergeable: 'MERGEABLE', labels: ['not-stale', 'needs-rebase'], updated: 100})], {
+    reviews: {1: [{...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 10, body: CONFLICT_BODY}]},
+  });
+  const {counters, log} = await runStale(fake, CONFLICTS);
+  assert.deepEqual(counters, {marked: 0, unmarked: 0, closed: 0, conflicts: 0, resolved: 1, unknown: 0});
+  assert.deepEqual(fake.writes().map(c => [c.name, c.params.review_id ?? c.params.name]), [
+    ['rest.pulls.dismissReview', 10],
+    ['rest.issues.removeLabel', 'needs-rebase'],
+  ]);
+  assert.ok(log.text().includes('log: Exempt PR #1 is mergeable again; removing needs-rebase'));
+});
+
+test('an exempt stale PR whose conflicts are resolved loses the review and both labels', async () => {
+  const fake = conflictFake([
+    conflictPr(1, {mergeable: 'MERGEABLE', labels: ['not-stale', 'stale', 'needs-rebase']}),
+  ], {reviews: {1: [{...review('esphome[bot]', 'CHANGES_REQUESTED'), id: 7, body: CONFLICT_BODY}]}});
+  const {counters, log} = await runStale(fake, CONFLICTS);
+  assert.deepEqual(counters, {marked: 0, unmarked: 1, closed: 0, conflicts: 0, resolved: 1, unknown: 0});
+  assert.deepEqual(fake.writes().map(c => c.params.review_id ?? c.params.name), [7, 'needs-rebase', 'stale']);
+  assert.ok(log.text().includes('log: Exempt PR #1 is mergeable again; removing needs-rebase and stale'));
+  assert.equal(fake.count('paginate:rest.issues.listEvents'), 0);
+});
+
+test('dry run leaves an exempt PR untouched while counting its conflict changes', async () => {
+  const fake = conflictFake([
+    conflictPr(1, {mergeable: 'CONFLICTING', labels: ['not-stale']}),
+    conflictPr(2, {mergeable: 'MERGEABLE', labels: ['not-stale', 'stale', 'needs-rebase']}),
+  ]);
+  const {counters} = await runStale(fake, {...CONFLICTS, STALE_DRY_RUN: 'true'});
+  assert.deepEqual(counters, {marked: 0, unmarked: 1, closed: 0, conflicts: 1, resolved: 1, unknown: 0});
+  assert.equal(fake.writes().length, 0);
+});
+
+test('an exempt PR with unknown mergeability is counted and left', async () => {
+  const fake = conflictFake([conflictPr(1, {mergeable: 'UNKNOWN', labels: ['not-stale', 'needs-rebase']})]);
+  const {counters, log} = await runStale(fake, CONFLICTS);
+  assert.equal(counters.unknown, 1);
+  assert.equal(fake.writes().length, 0);
+  assert.ok(log.text().includes('log: Exempt PR #1: mergeability not known yet'));
+});
+
+test('an exempt mergeable PR without the conflict label is left alone', async () => {
+  const fake = conflictFake([conflictPr(1, {mergeable: 'MERGEABLE', labels: ['not-stale', 'stale'], updated: 100})]);
+  const {counters} = await runStale(fake, CONFLICTS);
+  assert.deepEqual(counters, {marked: 0, unmarked: 0, closed: 0, conflicts: 0, resolved: 0, unknown: 0});
+  assert.equal(fake.writes().length, 0);
+});
+
+test('an exempt PR is not checked for conflicts when conflict handling is off', async () => {
+  const fake = createFake({issues: [issue(1, {pr: true, labels: ['not-stale', 'needs-rebase'], updated: 100})]});
+  const {counters} = await runStale(fake);
+  assert.deepEqual(counters, {marked: 0, unmarked: 0, closed: 0, conflicts: 0, resolved: 0, unknown: 0});
+  assert.equal(fake.count('rest.pulls.get'), 0);
+  assert.equal(fake.writes().length, 0);
+});
+
 // ---- conflicts-only -----------------------------------------------------
 
 const ONLY = {...CONFLICTS, STALE_CONFLICTS_ONLY: 'true'};
@@ -426,9 +506,11 @@ test('conflicts-only handles just the conflict transitions from the prefetch', a
     node(9, {mergeable: 'MERGEABLE', locked: true}),
     node(10, {mergeable: 'CONFLICTING', author: {__typename: 'Bot', login: 'esphome'}}),
     node(11, {mergeable: 'CONFLICTING', author: null}),
+    node(12, {mergeable: 'MERGEABLE', labels: ['not-stale', 'stale', 'needs-rebase']}),
+    node(13, {mergeable: 'CONFLICTING', labels: ['not-stale']}),
   ]});
   const {counters, log} = await runStale(fake, ONLY);
-  assert.deepEqual(counters, {marked: 0, unmarked: 1, closed: 0, conflicts: 3, resolved: 2, unknown: 0});
+  assert.deepEqual(counters, {marked: 0, unmarked: 2, closed: 0, conflicts: 4, resolved: 3, unknown: 0});
   for (const name of [
     'rest.issues.listForRepo', 'paginate:rest.issues.listForRepo', 'paginate:rest.issues.listEvents',
     'paginate:rest.issues.listComments', 'rest.pulls.get', 'rest.repos.getCommit',
@@ -438,17 +520,21 @@ test('conflicts-only handles just the conflict transitions from the prefetch', a
   assert.deepEqual(fake.named('graphql:prefetch')[0].params.vars.withCommits, false);
   assert.deepEqual(log.text().slice(0, 2), [
     'log: Conflicts only: labelling PRs with merge conflicts and unmarking stale ones that are mergeable again',
-    'log: Processing 11 open PRs (conflicts only)',
+    'log: Processing 13 open PRs (conflicts only)',
   ]);
   // Newest number first, and the bot-authored PR (10) is commented on, others reviewed
   const labelled = log.text().filter(l => l.includes('Labelling')).map(l => l.match(/#(\d+)/)[1]);
-  assert.deepEqual(labelled, ['11', '10', '1']);
+  assert.deepEqual(labelled, ['13', '11', '10', '1']);
   const bodies = fake.writes().filter(c => c.name === 'rest.issues.createComment').map(c => c.params.issue_number);
   assert.deepEqual(bodies, [10]);
-  assert.equal(fake.count('rest.pulls.createReview'), 2);
+  assert.equal(fake.count('rest.pulls.createReview'), 3);
+  // The exempt PR loses both labels once mergeable, and is never marked stale
+  assert.deepEqual(fake.writes().filter(c => c.params.issue_number === 12 && c.name === 'rest.issues.removeLabel')
+    .map(c => c.params.name), ['needs-rebase', 'stale']);
+  assert.ok(!fake.writes().some(c => c.params.issue_number === 13 && c.params.labels?.includes('stale')));
   assert.equal(log.text().at(-1),
-    'log: Done: 0 marked, 1 unmarked, 0 closed, 3 labelled for merge conflicts, ' +
-    '2 conflicts resolved, 0 with mergeability not known yet');
+    'log: Done: 0 marked, 2 unmarked, 0 closed, 4 labelled for merge conflicts, ' +
+    '3 conflicts resolved, 0 with mergeability not known yet');
 });
 
 test('conflicts-only waits for mergeability before deciding', async () => {
