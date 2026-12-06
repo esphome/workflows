@@ -144,10 +144,8 @@ async function refreshMergeability(ctx, numbers) {
 }
 
 async function waitForMergeability(ctx) {
-  const {config} = ctx;
   let pending = [...ctx.prs.values()]
-    .filter(node => node.mergeable === 'UNKNOWN' && !node.locked &&
-      !node.labels.nodes.some(l => l.name === config.exemptLabel))
+    .filter(node => node.mergeable === 'UNKNOWN' && !node.locked)
     .map(node => node.number);
   for (let i = 0; i < MERGEABILITY_RETRIES && pending.length > 0; i++) {
     ctx.log.log(`Waiting for GitHub to compute mergeability of ${pending.length} PRs`);

@@ -145,12 +145,12 @@ test('refreshMergeability updates nodes and reports the undecided ones', async (
   assert.equal(ctx.prs.get(3).mergeable, 'UNKNOWN');
 });
 
-test('waitForMergeability waits for undecided PRs and skips locked and exempt ones', async () => {
+test('waitForMergeability waits for undecided PRs, exempt ones included, and skips locked ones', async () => {
   const fake = createFake({prs: [
     node(1, {mergeable: ['UNKNOWN', 'CONFLICTING']}),
     node(2, {mergeable: ['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'MERGEABLE']}),
     node(3, {mergeable: 'UNKNOWN', locked: true}),
-    node(4, {mergeable: 'UNKNOWN', labels: ['not-stale']}),
+    node(4, {mergeable: ['UNKNOWN', 'MERGEABLE'], labels: ['not-stale']}),
     node(5, {mergeable: 'MERGEABLE'}),
   ]});
   const ctx = makeCtx(fake, CONFLICTS);
@@ -161,9 +161,10 @@ test('waitForMergeability waits for undecided PRs and skips locked and exempt on
   assert.deepEqual(slept, [10000, 10000, 10000]);
   assert.equal(ctx.prs.get(1).mergeable, 'CONFLICTING');
   assert.equal(ctx.prs.get(2).mergeable, 'UNKNOWN');
+  assert.equal(ctx.prs.get(4).mergeable, 'MERGEABLE');
   assert.equal(fake.count('graphql:refresh'), 3);
   assert.deepEqual(ctx.log.text(), [
-    'log: Waiting for GitHub to compute mergeability of 2 PRs',
+    'log: Waiting for GitHub to compute mergeability of 3 PRs',
     'log: Waiting for GitHub to compute mergeability of 1 PRs',
     'log: Waiting for GitHub to compute mergeability of 1 PRs',
   ]);

@@ -15,13 +15,50 @@ function newCounters() {
   return {marked: 0, unmarked: 0, closed: 0, conflicts: 0, resolved: 0, unknown: 0};
 }
 
+// An exempt PR is never marked stale or closed, but its conflict
+// label and review still follow its mergeability, so the label
+// tells reviewers the same thing on every PR and is cleared once
+// the conflicts are resolved. Any stale label it picked up before
+// being exempted goes with it, as on the stale-with-conflict path.
+async function processExemptConflicts(ctx, item, labels, counters) {
+  const {config, log} = ctx;
+  if (!('pull_request' in item) || !config.conflictCutoff) return;
+  const labelled = labels.includes(config.conflictLabel);
+  const conflicting = await hasMergeConflicts(ctx, item);
+  if (conflicting === null) {
+    log.log(`Exempt PR #${item.number}: mergeability not known yet`);
+    counters.unknown++;
+  } else if (conflicting && !labelled) {
+    log.log(`Labelling exempt PR #${item.number} for merge conflicts`);
+    if (!config.dryRun) {
+      await requestConflictChanges(ctx, item);
+      await addLabel(ctx, item, config.conflictLabel);
+    }
+    counters.conflicts++;
+  } else if (!conflicting && labelled) {
+    const stale = labels.includes(config.staleLabel);
+    log.log(`Exempt PR #${item.number} is mergeable again; removing ${config.conflictLabel}` +
+      (stale ? ` and ${config.staleLabel}` : ''));
+    if (!config.dryRun) {
+      await dismissConflictReviews(ctx, item);
+      await removeLabel(ctx, item, config.conflictLabel);
+      if (stale) await removeLabel(ctx, item, config.staleLabel);
+    }
+    counters.resolved++;
+    if (stale) counters.unmarked++;
+  }
+}
+
 // Decide and apply what happens to one open item, updating `counters`.
 // Errors propagate to the caller, which logs them per item.
 async function processItem(ctx, item, counters) {
   const {config, log} = ctx;
   if (item.locked) return;
   const labels = item.labels.map(l => l.name);
-  if (labels.includes(config.exemptLabel)) return;
+  if (labels.includes(config.exemptLabel)) {
+    await processExemptConflicts(ctx, item, labels, counters);
+    return;
+  }
 
   const isPr = 'pull_request' in item;
   const updatedAt = new Date(item.updated_at);
