@@ -48,6 +48,18 @@ firmware to https://firmware.esphome.io/):
   `ESPHOME_GITHUB_APP_PRIVATE_KEY` secret it comments and closes as the
   esphomebot GitHub App, otherwise as `GITHUB_TOKEN`. Either way the caller
   grants `contents: read`, `issues: write` and `pull-requests: write`
+- `close-autonomous-agent.yml` - Comment on, close and lock (as spam) every
+  issue and pull request a maintainer labeled as created by an autonomous
+  agent, citing the [Open Home Foundation AI
+  policy](https://contributors.home-assistant.io/start/ai-policy/). Runs on
+  `issues: labeled`, from the `PR event` doorbell via `workflow_run` (plus an
+  hourly schedule and `workflow_dispatch`). Inputs: `label` (default
+  `autonomous-agent`), `app-client-id` (the caller's
+  `vars.ESPHOME_GITHUB_APP_CLIENT_ID`). With `app-client-id` and the
+  `ESPHOME_GITHUB_APP_PRIVATE_KEY` secret it acts as the esphomebot GitHub App,
+  otherwise as `GITHUB_TOKEN`. Either way the caller grants `contents: read`,
+  `issues: write` and `pull-requests: write`. To reopen an item, remove the
+  label first
 
 ## Usage
 
