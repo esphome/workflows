@@ -8,9 +8,10 @@ const COMMENT = [
   "Closing under the [Open Home Foundation AI policy](https://contributors.home-assistant.io/start/ai-policy/), " +
     "which applies to ESPHome: we do not accept issues or pull requests created by autonomous agents.",
 ].join("\n");
-// The account that comments when the caller has no app configured. Its marker
-// comments count too, so switching accounts never repeats the comment.
-const FALLBACK_AUTHOR = "github-actions[bot]";
+// Accounts the comment may come from: the esphomebot app and GITHUB_TOKEN's
+// account. A marker from either counts, so switching between them never
+// repeats the comment.
+const TRUSTED_AUTHORS = ["esphomebot[bot]", "github-actions[bot]"];
 
 // The item the event named, or for a sweep every labeled item that is still
 // open or unlocked.
@@ -35,17 +36,25 @@ async function closeAutonomousAgent({ github, core, context, number, botLogin })
   }
 
   // Only this workflow's accounts count, so the author cannot plant the marker.
-  const authors = new Set([botLogin, FALLBACK_AUTHOR]);
+  const authors = new Set([botLogin, ...TRUSTED_AUTHORS]);
   const comments = await github.paginate(github.rest.issues.listComments, { ...ref, per_page: 100 });
-  if (!comments.some((c) => authors.has(c.user?.login) && c.body?.includes(MARKER))) {
-    await github.rest.issues.createComment({ ...ref, body: COMMENT });
+  const needsComment = !comments.some((c) => authors.has(c.user?.login) && c.body?.includes(MARKER));
+  let locked = item.locked;
+  if (needsComment && locked) {
+    // GITHUB_TOKEN cannot comment on a locked item; the finally below locks it again.
+    await github.rest.issues.unlock(ref);
+    locked = false;
   }
-  if (item.state === "open") {
-    // state_reason only applies to issues; a pull request is just closed.
-    const reason = item.pull_request ? {} : { state_reason: "not_planned" };
-    await github.rest.issues.update({ ...ref, state: "closed", ...reason });
+  try {
+    if (needsComment) await github.rest.issues.createComment({ ...ref, body: COMMENT });
+    if (item.state === "open") {
+      // state_reason only applies to issues; a pull request is just closed.
+      const reason = item.pull_request ? {} : { state_reason: "not_planned" };
+      await github.rest.issues.update({ ...ref, state: "closed", ...reason });
+    }
+  } finally {
+    if (!locked) await github.rest.issues.lock({ ...ref, lock_reason: "spam" });
   }
-  if (!item.locked) await github.rest.issues.lock({ ...ref, lock_reason: "spam" });
   core.info(`Closed and locked #${number}.`);
 }
 

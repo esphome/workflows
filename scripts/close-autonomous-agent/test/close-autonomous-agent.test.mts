@@ -22,7 +22,9 @@ const ref = { ...REPO, issue_number: 7 };
 type Comment = { user?: { login: string }; body?: string };
 type Call = { name: string; args: Record<string, unknown> };
 
-async function run(opts: { item?: Record<string, unknown>; comments?: Comment[] } = {}) {
+async function run(
+  opts: { item?: Record<string, unknown>; comments?: Comment[]; botLogin?: string; commentError?: boolean } = {}
+) {
   const calls: Call[] = [];
   const infos: string[] = [];
   const listComments = () => {};
@@ -42,15 +44,23 @@ async function run(opts: { item?: Record<string, unknown>; comments?: Comment[] 
           return { data: item };
         },
         listComments,
-        createComment: record("createComment"),
+        createComment: async (args: Record<string, unknown>) => {
+          calls.push({ name: "createComment", args });
+          if (opts.commentError) throw new Error("comment failed");
+        },
         update: record("update"),
         lock: record("lock"),
+        unlock: record("unlock"),
       },
     },
   };
   const core = { info: (m: string) => void infos.push(m) };
-  await closeAutonomousAgent({ github, core, context, number: 7, botLogin: BOT });
-  return { calls, names: calls.map((c) => c.name), infos };
+  const done = closeAutonomousAgent({ github, core, context, number: 7, botLogin: opts.botLogin ?? BOT });
+  const error = await done.then(
+    () => null,
+    (e: Error) => e
+  );
+  return { calls, names: calls.map((c) => c.name), infos, error };
 }
 
 describe("closeAutonomousAgent", () => {
@@ -74,9 +84,22 @@ describe("closeAutonomousAgent", () => {
     assert.deepEqual(names, ["listComments", "createComment", "lock"]);
   });
 
-  it("only closes an item that is already locked", async () => {
-    const { names } = await run({ item: { locked: true } });
-    assert.deepEqual(names, ["listComments", "createComment", "update"]);
+  it("only closes a locked item that already has the comment", async () => {
+    const comments = [{ user: { login: BOT }, body: MARKER }];
+    const { names } = await run({ item: { locked: true }, comments });
+    assert.deepEqual(names, ["listComments", "update"]);
+  });
+
+  it("unlocks a locked item for the comment and locks it again", async () => {
+    const { calls, names } = await run({ item: { locked: true } });
+    assert.deepEqual(names, ["listComments", "unlock", "createComment", "update", "lock"]);
+    assert.deepEqual(calls[1].args, ref);
+  });
+
+  it("locks the item again when the comment fails", async () => {
+    const { names, error } = await run({ item: { locked: true }, commentError: true });
+    assert.deepEqual(names, ["listComments", "unlock", "createComment", "lock"]);
+    assert.equal(error?.message, "comment failed");
   });
 
   it("skips an item without the label, without reading comments", async () => {
@@ -85,10 +108,16 @@ describe("closeAutonomousAgent", () => {
     assert.deepEqual(infos, [`#7 does not have the ${LABEL} label; skipping.`]);
   });
 
-  for (const login of [BOT, "github-actions[bot]"]) {
-    it(`does not comment again after a marker comment by ${login}`, async () => {
+  // Each account trusts the other's marker, so switching accounts never repeats the comment.
+  for (const [botLogin, login] of [
+    [BOT, BOT],
+    [BOT, "github-actions[bot]"],
+    ["github-actions[bot]", BOT],
+    ["other-app[bot]", "other-app[bot]"],
+  ]) {
+    it(`does not comment again as ${botLogin} after a marker comment by ${login}`, async () => {
       const comments = [{ user: { login: "someone" }, body: "hello" }, {}, { user: { login }, body: `${MARKER}\nx` }];
-      const { names } = await run({ comments });
+      const { names } = await run({ comments, botLogin });
       assert.deepEqual(names, ["listComments", "update", "lock"]);
     });
   }
@@ -133,10 +162,11 @@ describe("closeAll", () => {
         issues: {
           get: async ({ issue_number }: { issue_number: number }) => {
             if (issue_number === 8) throw new Error("Not Found");
-            return { data: { state: "closed", locked: true, labels: [{ name: LABEL }] } };
+            return { data: { state: "closed", locked: false, labels: [{ name: LABEL }] } };
           },
           listComments: () => {},
           createComment: async ({ issue_number }: { issue_number: number }) => void done.push(issue_number),
+          lock: async () => {},
         },
       },
     };
