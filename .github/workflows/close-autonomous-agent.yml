@@ -94,7 +94,6 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           script: |
             const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/close-autonomous-agent`;
-            const { closeAutonomousAgent } = require(`${dir}/close-autonomous-agent.cjs`);
-            for (const number of JSON.parse(process.env.NUMBERS)) {
-              await closeAutonomousAgent({ github, core, context, number, botLogin: process.env.BOT_LOGIN });
-            }
+            const { closeAll } = require(`${dir}/close-autonomous-agent.cjs`);
+            const numbers = JSON.parse(process.env.NUMBERS);
+            await closeAll({ github, core, context, numbers, botLogin: process.env.BOT_LOGIN });

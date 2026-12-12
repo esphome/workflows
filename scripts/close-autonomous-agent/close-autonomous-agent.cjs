@@ -49,4 +49,19 @@ async function closeAutonomousAgent({ github, core, context, number, botLogin })
   core.info(`Closed and locked #${number}.`);
 }
 
-module.exports = { findItems, closeAutonomousAgent, COMMENT, LABEL, MARKER };
+// Handles every item even when one fails, so one broken item cannot block the
+// rest of a sweep on every run; the run still fails at the end.
+async function closeAll({ github, core, context, numbers, botLogin }) {
+  let failed = 0;
+  for (const number of numbers) {
+    try {
+      await closeAutonomousAgent({ github, core, context, number, botLogin });
+    } catch (error) {
+      failed++;
+      core.error(`#${number}: ${error.message}`);
+    }
+  }
+  if (failed) core.setFailed(`${failed} of ${numbers.length} items could not be closed and locked.`);
+}
+
+module.exports = { findItems, closeAutonomousAgent, closeAll, COMMENT, LABEL, MARKER };

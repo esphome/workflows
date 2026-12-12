@@ -4,12 +4,13 @@ import { describe, it } from "node:test";
 type Module = {
   findItems: (args: Record<string, unknown>) => Promise<number[]>;
   closeAutonomousAgent: (args: Record<string, unknown>) => Promise<void>;
+  closeAll: (args: Record<string, unknown>) => Promise<void>;
   COMMENT: string;
   LABEL: string;
   MARKER: string;
 };
 
-const { findItems, closeAutonomousAgent, COMMENT, LABEL, MARKER } = (
+const { findItems, closeAutonomousAgent, closeAll, COMMENT, LABEL, MARKER } = (
   (await import("../close-autonomous-agent.cjs")) as { default: Module }
 ).default;
 
@@ -119,5 +120,50 @@ describe("findItems", () => {
       rest: { issues: { listForRepo } },
     };
     assert.deepEqual(await findItems({ github, context }), [1, 2, 3]);
+  });
+});
+
+describe("closeAll", () => {
+  // Item 8 cannot be read; items 7 and 9 are handled normally.
+  function makeGithub() {
+    const done: number[] = [];
+    const github = {
+      paginate: async () => [],
+      rest: {
+        issues: {
+          get: async ({ issue_number }: { issue_number: number }) => {
+            if (issue_number === 8) throw new Error("Not Found");
+            return { data: { state: "closed", locked: true, labels: [{ name: LABEL }] } };
+          },
+          listComments: () => {},
+          createComment: async ({ issue_number }: { issue_number: number }) => void done.push(issue_number),
+        },
+      },
+    };
+    return { github, done };
+  }
+
+  it("handles the remaining items after one fails, then fails the run", async () => {
+    const { github, done } = makeGithub();
+    const errors: string[] = [];
+    const failures: string[] = [];
+    const core = {
+      info: () => {},
+      error: (m: string) => void errors.push(m),
+      setFailed: (m: string) => void failures.push(m),
+    };
+    await closeAll({ github, core, context, numbers: [7, 8, 9], botLogin: BOT });
+    assert.deepEqual(done, [7, 9]);
+    assert.deepEqual(errors, ["#8: Not Found"]);
+    assert.deepEqual(failures, ["1 of 3 items could not be closed and locked."]);
+  });
+
+  it("does not fail the run when every item succeeds", async () => {
+    const { github, done } = makeGithub();
+    const failures: string[] = [];
+    const core = { info: () => {}, setFailed: (m: string) => void failures.push(m) };
+    await closeAll({ github, core, context, numbers: [7, 9], botLogin: BOT });
+    assert.deepEqual(done, [7, 9]);
+    assert.deepEqual(failures, []);
   });
 });
