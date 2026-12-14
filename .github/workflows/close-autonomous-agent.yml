@@ -1,0 +1,99 @@
+name: Close autonomous agent contributions
+
+# Comments on, closes and locks (as spam) issues and pull requests a maintainer
+# labeled autonomous-agent, citing the Open Home Foundation AI policy. The
+# caller passes the labeled item's number; without one the run sweeps every
+# labeled item still open or unlocked. Acts as the esphomebot GitHub App when
+# the caller passes app-client-id and ESPHOME_GITHUB_APP_PRIVATE_KEY, otherwise
+# as GITHUB_TOKEN. Logic lives in scripts/close-autonomous-agent/.
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: Issue or pull request number; all labeled items are swept when empty
+        type: string
+        required: false
+        default: ""
+      app-client-id:
+        description: >-
+          Client id of the esphomebot GitHub App (the caller's
+          vars.ESPHOME_GITHUB_APP_CLIENT_ID); GITHUB_TOKEN is used when empty
+        type: string
+        required: false
+        default: ""
+    secrets:
+      ESPHOME_GITHUB_APP_PRIVATE_KEY:
+        description: Private key of the esphomebot GitHub App; GITHUB_TOKEN is used when absent
+        required: false
+
+permissions: {}
+
+jobs:
+  close:
+    name: Close and lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Runs for the same item wait for each other instead of commenting twice.
+    concurrency:
+      group: close-autonomous-agent-${{ github.workflow }}-${{ inputs.number || 'sweep' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read  # to check out the script below
+      issues: write  # list labeled items; comment, close and lock when no app is configured
+      pull-requests: write  # comment, close and lock pull requests when no app is configured
+    env:
+      # A step's if cannot read secrets, so the app is chosen from this.
+      HAS_APP_KEY: ${{ secrets.ESPHOME_GITHUB_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Check out the script
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .esphome-workflows
+          sparse-checkout: scripts/close-autonomous-agent
+          persist-credentials: false
+
+      - name: Find labeled items
+        id: find
+        uses: actions/github-script@v9.0.0
+        env:
+          NUMBER: ${{ inputs.number }}
+        with:
+          script: |
+            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/close-autonomous-agent`;
+            const { findItems } = require(`${dir}/close-autonomous-agent.cjs`);
+            const numbers = await findItems({ github, context, number: process.env.NUMBER });
+            core.setOutput('numbers', JSON.stringify(numbers));
+
+      # Minted only when there is work, and revoked when the job ends.
+      - name: Generate an esphomebot token
+        if: >-
+          steps.find.outputs.numbers != '[]'
+          && inputs.app-client-id != ''
+          && env.HAS_APP_KEY == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.ESPHOME_GITHUB_APP_PRIVATE_KEY }}
+          # For a pull request the issue comment, update and lock APIs need
+          # the pull-requests permission, not issues.
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Comment, close and lock
+        if: steps.find.outputs.numbers != '[]'
+        uses: actions/github-script@v9.0.0
+        env:
+          NUMBERS: ${{ steps.find.outputs.numbers }}
+          # yamllint disable-line rule:line-length
+          BOT_LOGIN: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || 'github-actions[bot]' }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          script: |
+            const dir = `${process.env.GITHUB_WORKSPACE}/.esphome-workflows/scripts/close-autonomous-agent`;
+            const { closeAll } = require(`${dir}/close-autonomous-agent.cjs`);
+            const numbers = JSON.parse(process.env.NUMBERS);
+            await closeAll({ github, core, context, numbers, botLogin: process.env.BOT_LOGIN });
