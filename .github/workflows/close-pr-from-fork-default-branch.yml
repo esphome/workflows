@@ -185,7 +185,7 @@ jobs:
       - name: Generate an esphomebot token
         if: steps.check.outputs.use-app == 'true'
         id: app-token
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ inputs.app-client-id }}
           private-key: ${{ secrets.ESPHOME_GITHUB_APP_PRIVATE_KEY }}
